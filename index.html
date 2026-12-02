@@ -1,0 +1,132 @@
+<!doctype html>
+<html>
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Phone Mic</title>
+<link rel="manifest" href="/manifest.json">
+<link rel="icon" href="/icon.svg">
+<meta name="theme-color" content="#111111">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<style>
+  body { font-family: system-ui, sans-serif; text-align: center; padding: 24px 16px; background: #111; color: #eee; }
+  button { font-size: 1.4rem; padding: 22px 36px; margin-top: 40px; border: 0; border-radius: 14px; background: #2e7d32; color: #fff; }
+  button:disabled { background: #555; }
+  #status { margin-top: 24px; font-size: 1.05rem; line-height: 1.5; }
+</style>
+</head>
+<body>
+<h2>Phone Mic</h2>
+<button id="go">Start mic</button>
+<div id="meter" style="height:14px;width:80%;max-width:320px;margin:24px auto 0;background:#333;border-radius:7px;overflow:hidden"><div id="bar" style="height:100%;width:0;background:#2e7d32"></div></div>
+<div style="margin-top:20px"><label for="gain">Mic level <span id="gainv">100%</span></label><br><input id="gain" type="range" min="0" max="200" value="100" style="width:80%;max-width:320px;margin-top:8px"></div>
+<details style="margin:20px auto 0;max-width:340px;text-align:left">
+<summary style="text-align:center;cursor:pointer;color:#aaa">Advanced</summary>
+<div style="display:flex;gap:8px;flex-wrap:wrap;justify-content:center;margin:12px 0">
+<button class="preset" data-p="Flat" style="font-size:1rem;padding:10px 14px;margin:0;background:#333">Flat</button>
+<button class="preset" data-p="Voice" style="font-size:1rem;padding:10px 14px;margin:0;background:#333">Voice</button>
+<button class="preset" data-p="Warm" style="font-size:1rem;padding:10px 14px;margin:0;background:#333">Warm</button>
+<button class="preset" data-p="Bright" style="font-size:1rem;padding:10px 14px;margin:0;background:#333">Bright</button>
+</div>
+<div id="eqrows"></div>
+</details>
+<br><button id="mute" disabled style="background:#555;margin-top:24px">Mute</button>
+<br><button id="rec" disabled style="background:#c62828;margin-top:24px">Record</button>
+<p id="status">Tap Start, then allow microphone access. Keep this screen on.</p>
+<script>
+const $ = id => document.getElementById(id);
+const say = t => $('status').textContent = t;
+
+let mediaStream, rec, chunks = [], muted = false, gain = 1, bands = null;
+const EQ = [["Bass", 100], ["Warm", 400], ["Mid", 1500], ["Presence", 4000], ["Air", 10000]];  // band name, centre Hz
+const PRESETS = { Flat: [0, 0, 0, 0, 0], Voice: [-4, 1, 3, 2, 0], Warm: [3, 2, 0, -2, -3], Bright: [-2, 0, 1, 3, 4] };
+EQ.forEach(([name], i) => $('eqrows').insertAdjacentHTML('beforeend',
+  `<label style="display:flex;align-items:center;gap:8px;margin:8px 0">${name}
+   <input id="eq${i}" type="range" min="-12" max="12" value="0" style="flex:1">
+   <span id="eqv${i}" style="width:2.5em;text-align:right">0</span></label>`));
+function setEq(i, db) {  // dB gain for one band, applied live
+  $('eq' + i).value = db;
+  $('eqv' + i).textContent = db;
+  if (bands) bands[i].gain.value = db;
+}
+EQ.forEach((_, i) => $('eq' + i).oninput = e => setEq(i, +e.target.value));
+document.querySelectorAll('.preset').forEach(b => b.onclick = () => PRESETS[b.dataset.p].forEach((db, i) => setEq(i, db)));
+$('gain').oninput = e => {  // 0% = silent, 100% = normal, 200% = double (may clip)
+  gain = e.target.value / 100;
+  $('gainv').textContent = e.target.value + '%';
+};
+$('mute').onclick = () => {  // keeps sending silence while muted so the PC stream stays alive
+  muted = !muted;
+  $('mute').textContent = muted ? 'Unmute' : 'Mute';
+  $('mute').style.background = muted ? '#f9a825' : '#555';
+};
+$('rec').onclick = () => {
+  if (rec && rec.state === 'recording') return rec.stop();
+  chunks = [];
+  rec = new MediaRecorder(mediaStream);
+  rec.ondataavailable = e => chunks.push(e.data);
+  rec.onstop = () => {  // save to the phone's Downloads folder
+    const ext = rec.mimeType.includes('mp4') ? 'm4a' : 'webm';
+    const a = Object.assign(document.createElement('a'), {
+      href: URL.createObjectURL(new Blob(chunks, { type: rec.mimeType })),
+      download: `church-${new Date().toISOString().replace(/[:.]/g, '-')}.${ext}`
+    });
+    a.click();
+    $('rec').textContent = 'Record';
+    say('Saved recording to Downloads.');
+  };
+  rec.start();
+  $('rec').textContent = 'Stop recording';
+  say('Recording on the phone. Tap Stop to save.');
+};
+
+$('go').onclick = async () => {
+  $('go').disabled = true;
+  try {
+    const stream = await navigator.mediaDevices.getUserMedia({
+      audio: { echoCancellation: false, noiseSuppression: false, autoGainControl: false }
+    });
+    mediaStream = stream;
+    $('rec').disabled = false;
+    $('mute').disabled = false;
+    const ctx = new AudioContext({ sampleRate: 48000 });
+    const ws = new WebSocket((location.protocol === 'https:' ? 'wss://' : 'ws://') + location.host + '/ws');
+    ws.binaryType = 'arraybuffer';
+    await new Promise((ok, fail) => { ws.onopen = ok; ws.onerror = fail; });
+
+    const proc = ctx.createScriptProcessor(1024, 1, 1);  // must be a power of two
+    proc.onaudioprocess = e => {
+      const f = e.inputBuffer.getChannelData(0);
+      const out = new Int16Array(f.length);
+      let peak = 0;
+      for (let i = 0; i < f.length; i++) {
+        const s = Math.max(-1, Math.min(1, f[i] * gain));
+        peak = Math.max(peak, Math.abs(s));
+        out[i] = s < 0 ? s * 0x8000 : s * 0x7fff;
+      }
+      $('bar').style.width = Math.min(100, peak * 100) + '%';
+      if (ws.readyState === 1) ws.send(muted ? new Int16Array(f.length).buffer : out.buffer);
+    };
+    const silent = ctx.createGain();   // route to output at volume 0 so the phone doesn't echo itself
+    silent.gain.value = 0;
+    bands = EQ.map(([, hz], i) => {
+      const f = ctx.createBiquadFilter();
+      f.type = 'peaking'; f.frequency.value = hz; f.Q.value = 1; f.gain.value = +$('eq' + i).value;
+      return f;
+    });
+    bands.reduce((from, f) => (from.connect(f), f), ctx.createMediaStreamSource(stream)).connect(proc);
+    proc.connect(silent);
+    silent.connect(ctx.destination);
+
+    try { await navigator.wakeLock.request('screen'); } catch (_) {}
+    const rate = ctx.sampleRate;
+    say(`Streaming to PC. Sample rate ${rate} Hz` + (rate === 48000 ? '' : ' (WARNING: PC expects 48000 Hz, audio will sound off)') + '. Keep this screen on.');
+    ws.onclose = () => say('Disconnected from PC. Reload the page to reconnect.');
+  } catch (err) {
+    $('go').disabled = false;
+    say('Could not start: ' + err.message + '. Check mic permission, and that this page is opened over a secure connection (see README).');
+  }
+};
+</script>
+</body>
+</html>

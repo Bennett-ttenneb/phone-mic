@@ -1,0 +1,265 @@
+"""Phone Mic app: start/stop the phone-mic server, scan the QR code, and record the mic to a WAV file."""
+import ctypes
+import os
+import queue
+import re
+import subprocess
+import sys
+import threading
+import time
+import tkinter as tk
+import wave
+
+import qrcode
+import sounddevice as sd
+
+FROZEN = getattr(sys, "frozen", False)
+HERE = os.path.dirname(os.path.abspath(__file__))
+BASE = os.path.dirname(sys.executable) if FROZEN else HERE  # folder the exe lives in
+ICON = os.path.join(getattr(sys, "_MEIPASS", HERE), "icon.ico")
+NO_WINDOW = 0x08000000  # CREATE_NO_WINDOW: don't pop up a console for the server
+
+# Colours taken from the phone page
+BG, CARD, FIELD = "#111111", "#1c1c1c", "#0b0b0b"
+TEXT, MUTED = "#eeeeee", "#9a9a9a"
+RED, GREEN, GREY, GREY_DARK = "#c62828", "#2e7d32", "#555555", "#2a2a2a"
+FONT = ("Segoe UI", 10)
+MODES = {  # mode name -> what it does, shown under the buttons
+    "dialogue": "Voices: AI speech cleaning. Good for talks and speech.",
+    "conference": "Speaker focus: speech cleaning and a gate. Quiet room sound is cut.",
+    "concert": "Everything: no processing. Keeps singers and instruments.",
+}
+
+
+def cable_output():
+    names = [i for i, d in enumerate(sd.query_devices()) if "CABLE Output" in d["name"] and d["max_input_channels"] > 0]
+    if not names:
+        raise ValueError("CABLE Output not found (is VB-Audio Virtual Cable installed?)")
+    for i in names:  # DirectSound resamples for us, same as the server
+        if "DirectSound" in sd.query_hostapis(sd.query_devices(i)["hostapi"])["name"]:
+            return i
+    return names[0]
+
+
+def card(parent):
+    return tk.Frame(parent, bg=CARD, padx=16, pady=14)
+
+
+class App:
+    def __init__(self, root):
+        self.root = root
+        self.proc = None
+        self.rec = None  # (stream, wav, path) while recording
+        self.lines = queue.Queue()
+        root.title("Phone Mic")
+        root.configure(bg=BG)
+        root.protocol("WM_DELETE_WINDOW", self.close)
+        root.geometry("500x900")  # wide enough for the cards and the profile buttons
+        try:
+            root.iconbitmap(ICON)
+        except tk.TclError:
+            pass
+
+        pad = tk.Frame(root, bg=BG, padx=20, pady=18)
+        pad.pack(fill="both", expand=True)
+        tk.Label(pad, text="Phone Mic", bg=BG, fg=TEXT, font=("Segoe UI", 18, "bold")).pack(anchor="w")
+        tk.Label(pad, text="Use your phone as a microphone for OBS, Teams or any app", bg=BG, fg=MUTED,
+                 font=FONT, wraplength=380, justify="left").pack(anchor="w", pady=(0, 14))
+
+        # The big start button, as on the phone page
+        self.big = tk.Canvas(pad, width=260, height=260, bg=BG, highlightthickness=0, cursor="hand2")
+        self.big.pack()
+        self.circle = self.big.create_oval(14, 14, 246, 246, fill=RED, outline="")
+        self.big_text = self.big.create_text(130, 130, text="START MIC", fill=TEXT,
+                                             font=("Segoe UI", 22, "bold"))
+        self.big.bind("<Button-1>", lambda _e: self.toggle())
+
+        self.status = tk.Label(pad, text="●  Not running", bg=BG, fg=MUTED, font=FONT)
+        self.status.pack(pady=(8, 12))
+
+        connect = card(pad)
+        connect.pack(fill="x")
+        tk.Label(connect, text="Connect your phone", bg=CARD, fg=TEXT, font=("Segoe UI", 11, "bold")).pack(anchor="w")
+        row = tk.Frame(connect, bg=CARD)
+        row.pack(fill="x", pady=(10, 0))
+        self.qr = tk.Canvas(row, width=130, height=130, bg="#ffffff", highlightthickness=0)
+        self.qr.pack(side="left")
+        info = tk.Frame(row, bg=CARD)
+        info.pack(side="left", padx=(14, 0), fill="x", expand=True)
+        tk.Label(info, text="Scan this code with the phone's camera, or type the address into Chrome.",
+                 bg=CARD, fg=MUTED, font=FONT, wraplength=200, justify="left").pack(anchor="w")
+        self.address = tk.Label(info, text="Start the mic to see the address", bg=CARD, fg=TEXT,
+                                font=("Consolas", 10), wraplength=200, justify="left")
+        self.address.pack(anchor="w", pady=(10, 0))
+
+        modes = card(pad)
+        modes.pack(fill="x", pady=(12, 0))
+        tk.Label(modes, text="Sound profile", bg=CARD, fg=TEXT, font=("Segoe UI", 11, "bold")).pack(anchor="w")
+        pills = tk.Frame(modes, bg=CARD)
+        pills.pack(fill="x", pady=(10, 0))
+        self.mode = tk.StringVar(value="dialogue")
+        self.pills = {}
+        for m in MODES:
+            self.pills[m] = tk.Radiobutton(pills, text=m.capitalize(), value=m, variable=self.mode, indicatoron=0,
+                                           width=11, bg=GREY_DARK, fg=MUTED, selectcolor=GREY,
+                                           activebackground=GREY, activeforeground=TEXT, relief="flat", bd=0,
+                                           font=FONT, pady=6)
+            self.pills[m].pack(side="left", padx=(0, 6))
+        self.mode_hint = tk.Label(modes, text=MODES["dialogue"], bg=CARD, fg=MUTED, font=FONT, wraplength=360,
+                                  justify="left")
+        self.mode_hint.pack(anchor="w", pady=(10, 0))
+        self.mode.trace_add("write", self.on_mode)
+
+        settings = card(pad)
+        settings.pack(fill="x", pady=(12, 0))
+        tk.Label(settings, text="OBS device", bg=CARD, fg=MUTED, font=FONT).pack(side="left")
+        self.device = tk.Entry(settings, width=18, bg=FIELD, fg=TEXT, insertbackground=TEXT, relief="flat", bd=6)
+        self.device.insert(0, "CABLE Input")
+        self.device.pack(side="left", padx=10)
+        self.rec_btn = tk.Button(settings, text="●  Record", bg=GREY_DARK, fg=MUTED, activebackground=GREY,
+                                 activeforeground=TEXT, relief="flat", bd=0, font=FONT, padx=12, pady=5,
+                                 command=self.toggle_record)
+        self.rec_btn.pack(side="right")
+
+        self.log = tk.Text(pad, height=5, width=52, bg=FIELD, fg=MUTED, relief="flat", bd=8,
+                           font=("Consolas", 8), state="disabled")
+        self.log.pack(fill="x", pady=(12, 0))
+        root.after(100, self.poll)
+
+    def on_mode(self, *_):
+        for m, button in self.pills.items():
+            button.config(fg=TEXT if m == self.mode.get() else MUTED)
+        self.mode_hint.config(text=MODES[self.mode.get()])
+
+    def set_big(self, text, colour):
+        self.big.itemconfig(self.big_text, text=text)
+        self.big.itemconfig(self.circle, fill=colour)
+
+    def set_status(self, text, colour):
+        self.status.config(text="●  " + text, fg=colour)
+
+    def toggle(self):
+        if self.proc:
+            self.stop()
+        else:
+            self.start()
+
+    def start(self):
+        if FROZEN:  # built exe: the server ships as PhoneMicServer.exe next to this app
+            server = [os.path.join(BASE, "PhoneMicServer.exe")]
+        else:
+            server = [sys.executable, os.path.join(HERE, "server.py")]
+        cmd = server + ["--device", self.device.get().strip(), "--mode", self.mode.get()]
+        env = dict(os.environ, PYTHONUNBUFFERED="1")
+        self.proc = subprocess.Popen(cmd, cwd=HERE, env=env, stdout=subprocess.PIPE,
+                                     stderr=subprocess.STDOUT, text=True, creationflags=NO_WINDOW)
+        threading.Thread(target=self.read_output, daemon=True).start()
+        self.set_big("STOP", GREY)
+        self.set_status("Starting...", MUTED)
+        self.write(f"Started in {self.mode.get()} mode.")
+
+    def read_output(self):
+        for line in self.proc.stdout:
+            self.lines.put(line.rstrip())
+
+    def stop(self):
+        self.proc.terminate()
+        try:
+            self.proc.wait(timeout=5)
+        except subprocess.TimeoutExpired:
+            self.proc.kill()
+        self.proc = None
+        self.reset_idle()
+        self.write("Stopped.")
+
+    def reset_idle(self):
+        self.set_big("START MIC", RED)
+        self.set_status("Not running", MUTED)
+        self.address.config(text="Start the mic to see the address")
+        self.qr.delete("all")
+
+    def poll(self):
+        while not self.lines.empty():
+            line = self.lines.get()
+            self.write(line)
+            if line.startswith("Open on phone:") or line.startswith("USB mode:"):
+                url = re.search(r"https?://\S+", line).group()
+                self.address.config(text=url)
+                self.set_status("Streaming", GREEN)
+                self.show_qr(url)
+        if self.proc and self.proc.poll() is not None:
+            self.write(f"Server exited (code {self.proc.returncode}).")
+            self.proc = None
+            self.reset_idle()
+        self.root.after(100, self.poll)
+
+    def show_qr(self, url):
+        matrix = qrcode.QRCode(border=1, box_size=1)
+        matrix.add_data(url)
+        matrix.make()
+        cells = matrix.get_matrix()
+        size = 130 / len(cells)
+        self.qr.delete("all")
+        for y, row in enumerate(cells):
+            for x, dark in enumerate(row):
+                if dark:
+                    self.qr.create_rectangle(x * size, y * size, (x + 1) * size, (y + 1) * size,
+                                             fill="#000000", outline="")
+
+    def toggle_record(self):
+        if self.rec:
+            self.stop_record()
+            return
+        try:
+            folder = os.path.join(BASE, "recordings")
+            os.makedirs(folder, exist_ok=True)
+            path = os.path.join(folder, time.strftime("phone-%Y%m%d-%H%M%S.wav"))
+            wav = wave.open(path, "wb")
+            wav.setnchannels(1)
+            wav.setsampwidth(2)
+            wav.setframerate(48000)
+            stream = sd.RawInputStream(samplerate=48000, channels=1, dtype="int16", device=cable_output(),
+                                       callback=lambda data, *_: wav.writeframes(bytes(data)))
+            stream.start()
+        except Exception as e:
+            self.write(f"Could not record: {e}")
+            return
+        self.rec = (stream, wav, path)
+        self.rec_btn.config(text="■  Stop", fg=TEXT)
+        self.write(f"Recording to {path}")
+
+    def stop_record(self):
+        stream, wav, path = self.rec
+        stream.stop()
+        stream.close()
+        wav.close()
+        self.rec = None
+        self.rec_btn.config(text="●  Record", fg=MUTED)
+        self.write(f"Saved {path}")
+
+    def write(self, text):
+        self.log.config(state="normal")
+        self.log.insert("end", text + "\n")
+        self.log.see("end")
+        self.log.config(state="disabled")
+
+    def close(self):
+        if self.rec:
+            self.stop_record()
+        if self.proc:
+            self.stop()
+        self.root.destroy()
+
+
+if __name__ == "__main__":
+    try:  # own taskbar identity, so Windows shows our icon instead of Python's
+        ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID("BBotnics.PhoneMic")
+    except (AttributeError, OSError):
+        pass
+    try:  # draw at the real pixel size on high-DPI screens instead of being scaled up
+        ctypes.windll.shcore.SetProcessDpiAwareness(1)
+    except (AttributeError, OSError):
+        pass
+    root = tk.Tk()
+    App(root)
+    root.mainloop()
