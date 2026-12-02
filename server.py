@@ -118,9 +118,9 @@ def main():
     if a.usb:
         adb = shutil.which("adb") or "adb"  # adb must be on PATH (Android SDK platform-tools)
         subprocess.run([adb, "reverse", f"tcp:{a.port}", f"tcp:{a.port}"], check=True)
-        print(f"USB mode: on the phone open http://localhost:{a.port}  -> playing into '{a.device}'")
+        print(f"USB mode: on the phone open http://localhost:{a.port}  -> playing into '{a.device}'", flush=True)
     else:
-        print(f"Open on phone: http://{lan_ip()}:{a.port}  -> playing into '{a.device}'")
+        print(f"Open on phone: http://{lan_ip()}:{a.port}  -> playing into '{a.device}'", flush=True)  # app reads this line
     web.run_app(app, host="0.0.0.0", port=a.port, print=None)
 
 

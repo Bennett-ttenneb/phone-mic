@@ -3,6 +3,7 @@ import ctypes
 import os
 import queue
 import re
+import socket
 import subprocess
 import sys
 import threading
@@ -147,6 +148,7 @@ class App:
         self.log = tk.Text(pad, height=2, bg=SURFACE, fg=MUTED, relief="flat", bd=px(10), font=("Consolas", 8),
                            state="disabled")
         self.log.pack(fill="x", pady=(px(14), 0))
+        self.preview_address()  # needs the address label, so it runs last
         root.after(100, self.poll)
 
     def on_mode(self, *_):
@@ -199,8 +201,19 @@ class App:
     def reset_idle(self):
         self.set_big("START", RED)
         self.set_status("Not running", DIM)
-        self.address.config(text="Start the mic to see the address")
-        self.draw_card()
+        self.preview_address()
+
+    def preview_address(self):  # show the code before the mic starts, from the PC's LAN address
+        try:
+            with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as s:
+                s.connect(("8.8.8.8", 80))  # no packet is sent; picks the LAN interface
+                url = f"http://{s.getsockname()[0]}:8080"
+        except OSError:
+            self.address.config(text="No network found")
+            self.draw_card()
+            return
+        self.address.config(text=url)
+        self.show_qr(url)
 
     def poll(self):
         while not self.lines.empty():
