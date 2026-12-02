@@ -19,10 +19,10 @@ BASE = os.path.dirname(sys.executable) if FROZEN else HERE  # folder the exe liv
 ICON = os.path.join(getattr(sys, "_MEIPASS", HERE), "icon.ico")
 NO_WINDOW = 0x08000000  # CREATE_NO_WINDOW: don't pop up a console for the server
 
-# Colours taken from the phone page
-BG, CARD, FIELD = "#111111", "#1c1c1c", "#0b0b0b"
-TEXT, MUTED = "#eeeeee", "#9a9a9a"
-RED, GREEN, GREY, GREY_DARK = "#c62828", "#2e7d32", "#555555", "#2a2a2a"
+# Palette: near-black, one accent, quiet greys
+BG, SURFACE, LINE = "#0c0c0c", "#161616", "#232323"
+TEXT, MUTED, DIM = "#f2f2f2", "#8a8a8a", "#5a5a5a"
+RED, GREEN, REC = "#e53935", "#43a047", "#ef5350"
 FONT = ("Segoe UI", 10)
 MODES = {  # mode name -> what it does, shown under the buttons
     "dialogue": "Voices: AI speech cleaning. Good for talks and speech.",
@@ -41,8 +41,8 @@ def cable_output():
     return names[0]
 
 
-def card(parent):
-    return tk.Frame(parent, bg=CARD, padx=16, pady=14)
+def heading(parent, text):
+    return tk.Label(parent, text=text, bg=BG, fg=MUTED, font=("Segoe UI", 9, "bold"), anchor="w")
 
 
 class App:
@@ -54,76 +54,88 @@ class App:
         root.title("Phone Mic")
         root.configure(bg=BG)
         root.protocol("WM_DELETE_WINDOW", self.close)
-        root.geometry("500x900")  # wide enough for the cards and the profile buttons
+        root.geometry("460x800")
         try:
             root.iconbitmap(ICON)
         except tk.TclError:
             pass
 
-        pad = tk.Frame(root, bg=BG, padx=20, pady=18)
+        pad = tk.Frame(root, bg=BG, padx=28, pady=26)
         pad.pack(fill="both", expand=True)
-        tk.Label(pad, text="Phone Mic", bg=BG, fg=TEXT, font=("Segoe UI", 18, "bold")).pack(anchor="w")
-        tk.Label(pad, text="Use your phone as a microphone for OBS, Teams or any app", bg=BG, fg=MUTED,
-                 font=FONT, wraplength=380, justify="left").pack(anchor="w", pady=(0, 14))
 
-        # The big start button, as on the phone page
-        self.big = tk.Canvas(pad, width=260, height=260, bg=BG, highlightthickness=0, cursor="hand2")
-        self.big.pack()
-        self.circle = self.big.create_oval(14, 14, 246, 246, fill=RED, outline="")
-        self.big_text = self.big.create_text(130, 130, text="START MIC", fill=TEXT,
-                                             font=("Segoe UI", 22, "bold"))
+        tk.Label(pad, text="Phone Mic", bg=BG, fg=TEXT, font=("Segoe UI Semibold", 20)).pack(anchor="w")
+        tk.Label(pad, text="Your phone, as a microphone for OBS, Teams and more", bg=BG, fg=MUTED,
+                 font=FONT).pack(anchor="w", pady=(2, 0))
+
+        # Main button: a single round control, red to start, grey to stop
+        self.big = tk.Canvas(pad, width=400, height=230, bg=BG, highlightthickness=0, cursor="hand2")
+        self.big.pack(pady=(22, 0))
+        self.ring = self.big.create_oval(70, 0, 330, 230, fill=SURFACE, outline="")
+        self.circle = self.big.create_oval(88, 18, 312, 212, fill=RED, outline="")
+        self.big_text = self.big.create_text(200, 115, text="START", fill=TEXT, font=("Segoe UI Semibold", 18))
         self.big.bind("<Button-1>", lambda _e: self.toggle())
 
-        self.status = tk.Label(pad, text="●  Not running", bg=BG, fg=MUTED, font=FONT)
-        self.status.pack(pady=(8, 12))
+        status_row = tk.Frame(pad, bg=BG)
+        status_row.pack(pady=(4, 0))
+        self.dot = tk.Canvas(status_row, width=10, height=10, bg=BG, highlightthickness=0)
+        self.dot.pack(side="left", pady=(0, 1))
+        self.dot_id = self.dot.create_oval(1, 1, 9, 9, fill=DIM, outline="")
+        self.status = tk.Label(status_row, text="Not running", bg=BG, fg=MUTED, font=FONT)
+        self.status.pack(side="left", padx=(8, 0))
 
-        connect = card(pad)
-        connect.pack(fill="x")
-        tk.Label(connect, text="Connect your phone", bg=CARD, fg=TEXT, font=("Segoe UI", 11, "bold")).pack(anchor="w")
-        row = tk.Frame(connect, bg=CARD)
-        row.pack(fill="x", pady=(10, 0))
-        self.qr = tk.Canvas(row, width=130, height=130, bg="#ffffff", highlightthickness=0)
+        tk.Frame(pad, bg=LINE, height=1).pack(fill="x", pady=(24, 20))
+
+        # Connect: QR code and address, no box around them
+        heading(pad, "CONNECT YOUR PHONE").pack(fill="x")
+        row = tk.Frame(pad, bg=BG)
+        row.pack(fill="x", pady=(12, 0))
+        self.qr = tk.Canvas(row, width=124, height=124, bg="#ffffff", highlightthickness=0)
         self.qr.pack(side="left")
-        info = tk.Frame(row, bg=CARD)
-        info.pack(side="left", padx=(14, 0), fill="x", expand=True)
-        tk.Label(info, text="Scan this code with the phone's camera, or type the address into Chrome.",
-                 bg=CARD, fg=MUTED, font=FONT, wraplength=200, justify="left").pack(anchor="w")
-        self.address = tk.Label(info, text="Start the mic to see the address", bg=CARD, fg=TEXT,
-                                font=("Consolas", 10), wraplength=200, justify="left")
-        self.address.pack(anchor="w", pady=(10, 0))
+        info = tk.Frame(row, bg=BG)
+        info.pack(side="left", padx=(18, 0), fill="x", expand=True)
+        tk.Label(info, text="Scan the code with your phone's camera, or type the address into Chrome.",
+                 bg=BG, fg=MUTED, font=("Segoe UI", 9), wraplength=230, justify="left").pack(anchor="w")
+        self.address = tk.Label(info, text="Start the mic to see the address", bg=BG, fg=TEXT,
+                                font=("Consolas", 10), wraplength=230, justify="left")
+        self.address.pack(anchor="w", pady=(12, 0))
 
-        modes = card(pad)
-        modes.pack(fill="x", pady=(12, 0))
-        tk.Label(modes, text="Sound profile", bg=CARD, fg=TEXT, font=("Segoe UI", 11, "bold")).pack(anchor="w")
-        pills = tk.Frame(modes, bg=CARD)
-        pills.pack(fill="x", pady=(10, 0))
+        # Sound profile: one segmented control
+        heading(pad, "SOUND PROFILE").pack(fill="x", pady=(24, 0))
+        seg = tk.Frame(pad, bg=SURFACE, padx=4, pady=4)
+        seg.pack(fill="x", pady=(10, 0))
         self.mode = tk.StringVar(value="dialogue")
         self.pills = {}
         for m in MODES:
-            self.pills[m] = tk.Radiobutton(pills, text=m.capitalize(), value=m, variable=self.mode, indicatoron=0,
-                                           width=11, bg=GREY_DARK, fg=MUTED, selectcolor=GREY,
-                                           activebackground=GREY, activeforeground=TEXT, relief="flat", bd=0,
-                                           font=FONT, pady=6)
-            self.pills[m].pack(side="left", padx=(0, 6))
-        self.mode_hint = tk.Label(modes, text=MODES["dialogue"], bg=CARD, fg=MUTED, font=FONT, wraplength=360,
-                                  justify="left")
+            button = tk.Radiobutton(seg, text=m.capitalize(), value=m, variable=self.mode, indicatoron=0,
+                                    bg=SURFACE, fg=MUTED, selectcolor="#2e2e2e", activebackground="#202020",
+                                    activeforeground=TEXT, relief="flat", bd=0, highlightthickness=0,
+                                    font=FONT, pady=7, cursor="hand2")
+            button.pack(side="left", expand=True, fill="x")
+            self.pills[m] = button
+        self.mode_hint = tk.Label(pad, text=MODES["dialogue"], bg=BG, fg=MUTED, font=("Segoe UI", 9),
+                                  wraplength=390, justify="left")
         self.mode_hint.pack(anchor="w", pady=(10, 0))
         self.mode.trace_add("write", self.on_mode)
+        self.on_mode()
 
-        settings = card(pad)
-        settings.pack(fill="x", pady=(12, 0))
-        tk.Label(settings, text="OBS device", bg=CARD, fg=MUTED, font=FONT).pack(side="left")
-        self.device = tk.Entry(settings, width=18, bg=FIELD, fg=TEXT, insertbackground=TEXT, relief="flat", bd=6)
+        tk.Frame(pad, bg=LINE, height=1).pack(fill="x", pady=(22, 18))
+
+        # Footer: OBS device and record
+        footer = tk.Frame(pad, bg=BG)
+        footer.pack(fill="x")
+        tk.Label(footer, text="OBS device", bg=BG, fg=MUTED, font=("Segoe UI", 9)).pack(anchor="w")
+        self.device = tk.Entry(footer, bg=SURFACE, fg=TEXT, insertbackground=TEXT, relief="flat", bd=8,
+                               font=FONT)
         self.device.insert(0, "CABLE Input")
-        self.device.pack(side="left", padx=10)
-        self.rec_btn = tk.Button(settings, text="●  Record", bg=GREY_DARK, fg=MUTED, activebackground=GREY,
-                                 activeforeground=TEXT, relief="flat", bd=0, font=FONT, padx=12, pady=5,
-                                 command=self.toggle_record)
-        self.rec_btn.pack(side="right")
+        self.device.pack(fill="x", pady=(6, 0))
+        self.rec_btn = tk.Button(pad, text="●  Record", bg=BG, fg=MUTED, activebackground=SURFACE,
+                                 activeforeground=TEXT, relief="flat", bd=0, highlightthickness=0, font=FONT,
+                                 cursor="hand2", command=self.toggle_record)
+        self.rec_btn.pack(anchor="w", pady=(14, 0))
 
-        self.log = tk.Text(pad, height=5, width=52, bg=FIELD, fg=MUTED, relief="flat", bd=8,
-                           font=("Consolas", 8), state="disabled")
-        self.log.pack(fill="x", pady=(12, 0))
+        self.log = tk.Text(pad, height=4, bg=SURFACE, fg=MUTED, relief="flat", bd=10, font=("Consolas", 8),
+                           state="disabled")
+        self.log.pack(fill="x", pady=(18, 0))
         root.after(100, self.poll)
 
     def on_mode(self, *_):
@@ -136,7 +148,8 @@ class App:
         self.big.itemconfig(self.circle, fill=colour)
 
     def set_status(self, text, colour):
-        self.status.config(text="●  " + text, fg=colour)
+        self.status.config(text=text, fg=TEXT if colour == GREEN else MUTED)
+        self.dot.itemconfig(self.dot_id, fill=colour)
 
     def toggle(self):
         if self.proc:
@@ -154,8 +167,8 @@ class App:
         self.proc = subprocess.Popen(cmd, cwd=HERE, env=env, stdout=subprocess.PIPE,
                                      stderr=subprocess.STDOUT, text=True, creationflags=NO_WINDOW)
         threading.Thread(target=self.read_output, daemon=True).start()
-        self.set_big("STOP", GREY)
-        self.set_status("Starting...", MUTED)
+        self.set_big("STOP", "#3a3a3a")
+        self.set_status("Starting…", MUTED)
         self.write(f"Started in {self.mode.get()} mode.")
 
     def read_output(self):
@@ -173,8 +186,8 @@ class App:
         self.write("Stopped.")
 
     def reset_idle(self):
-        self.set_big("START MIC", RED)
-        self.set_status("Not running", MUTED)
+        self.set_big("START", RED)
+        self.set_status("Not running", DIM)
         self.address.config(text="Start the mic to see the address")
         self.qr.delete("all")
 
@@ -198,7 +211,7 @@ class App:
         matrix.add_data(url)
         matrix.make()
         cells = matrix.get_matrix()
-        size = 130 / len(cells)
+        size = 124 / len(cells)
         self.qr.delete("all")
         for y, row in enumerate(cells):
             for x, dark in enumerate(row):
@@ -225,7 +238,7 @@ class App:
             self.write(f"Could not record: {e}")
             return
         self.rec = (stream, wav, path)
-        self.rec_btn.config(text="■  Stop", fg=TEXT)
+        self.rec_btn.config(text="■  Stop recording", fg=REC)
         self.write(f"Recording to {path}")
 
     def stop_record(self):
