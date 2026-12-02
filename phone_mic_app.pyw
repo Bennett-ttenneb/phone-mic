@@ -18,10 +18,11 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 BASE = os.path.dirname(sys.executable) if FROZEN else HERE  # folder the exe lives in
 ICON = os.path.join(getattr(sys, "_MEIPASS", HERE), "icon.ico")
 NO_WINDOW = 0x08000000  # CREATE_NO_WINDOW: don't pop up a console for the server
+SCALE = 1.0  # set from the screen's DPI at start-up; every size below goes through px()
 
 # Palette: near-black, one accent, quiet greys
-BG, SURFACE, LINE = "#0c0c0c", "#161616", "#232323"
-TEXT, MUTED, DIM = "#f2f2f2", "#8a8a8a", "#5a5a5a"
+BG, SURFACE, LINE = "#0c0c0c", "#171717", "#262626"
+TEXT, MUTED, DIM = "#f2f2f2", "#8f8f8f", "#5a5a5a"
 RED, GREEN, REC = "#e53935", "#43a047", "#ef5350"
 FONT = ("Segoe UI", 10)
 MODES = {  # mode name -> what it does, shown under the buttons
@@ -29,6 +30,10 @@ MODES = {  # mode name -> what it does, shown under the buttons
     "conference": "Speaker focus: speech cleaning and a gate. Quiet room sound is cut.",
     "concert": "Everything: no processing. Keeps singers and instruments.",
 }
+
+
+def px(n):  # design size in 96-dpi pixels -> real pixels on this screen
+    return round(n * SCALE)
 
 
 def cable_output():
@@ -42,7 +47,11 @@ def cable_output():
 
 
 def heading(parent, text):
-    return tk.Label(parent, text=text, bg=BG, fg=MUTED, font=("Segoe UI", 9, "bold"), anchor="w")
+    return tk.Label(parent, text=text, bg=BG, fg=MUTED, font=("Segoe UI Semibold", 9), anchor="w")
+
+
+def rule(parent):
+    return tk.Frame(parent, bg=LINE, height=1)
 
 
 class App:
@@ -54,94 +63,96 @@ class App:
         root.title("Phone Mic")
         root.configure(bg=BG)
         root.protocol("WM_DELETE_WINDOW", self.close)
-        root.geometry("460x800")
         try:
             root.iconbitmap(ICON)
         except tk.TclError:
             pass
 
-        pad = tk.Frame(root, bg=BG, padx=28, pady=26)
+        pad = tk.Frame(root, bg=BG, padx=px(36), pady=px(22))
         pad.pack(fill="both", expand=True)
-
-        tk.Label(pad, text="Phone Mic", bg=BG, fg=TEXT, font=("Segoe UI Semibold", 20)).pack(anchor="w")
+        tk.Label(pad, text="Phone Mic", bg=BG, fg=TEXT, font=("Segoe UI Semibold", 22)).pack(anchor="w")
         tk.Label(pad, text="Your phone, as a microphone for OBS, Teams and more", bg=BG, fg=MUTED,
-                 font=FONT).pack(anchor="w", pady=(2, 0))
+                 font=FONT).pack(anchor="w", pady=(px(4), 0))
 
-        # Main button: a single round control, red to start, grey to stop
-        self.big = tk.Canvas(pad, width=400, height=230, bg=BG, highlightthickness=0, cursor="hand2")
-        self.big.pack(pady=(22, 0))
-        self.ring = self.big.create_oval(70, 0, 330, 230, fill=SURFACE, outline="")
-        self.circle = self.big.create_oval(88, 18, 312, 212, fill=RED, outline="")
-        self.big_text = self.big.create_text(200, 115, text="START", fill=TEXT, font=("Segoe UI Semibold", 18))
+        # Main button: one round control, red to start, grey while running
+        d = px(160)
+        self.big = tk.Canvas(pad, width=px(468), height=d + px(12), bg=BG, highlightthickness=0, cursor="hand2")
+        self.big.pack(pady=(px(20), 0))
+        cx = px(468) // 2
+        self.big.create_oval(cx - d // 2 - px(10), px(2), cx + d // 2 + px(10), d + px(10), fill=SURFACE, outline="")
+        self.circle = self.big.create_oval(cx - d // 2, px(12), cx + d // 2, d + px(12), fill=RED, outline="")
+        self.big_text = self.big.create_text(cx, px(12) + d // 2, text="START", fill=TEXT,
+                                             font=("Segoe UI Semibold", 18))
         self.big.bind("<Button-1>", lambda _e: self.toggle())
 
         status_row = tk.Frame(pad, bg=BG)
-        status_row.pack(pady=(4, 0))
-        self.dot = tk.Canvas(status_row, width=10, height=10, bg=BG, highlightthickness=0)
-        self.dot.pack(side="left", pady=(0, 1))
-        self.dot_id = self.dot.create_oval(1, 1, 9, 9, fill=DIM, outline="")
+        status_row.pack(pady=(px(6), 0))
+        self.dot = tk.Canvas(status_row, width=px(10), height=px(10), bg=BG, highlightthickness=0)
+        self.dot.pack(side="left")
+        self.dot_id = self.dot.create_oval(px(1), px(1), px(9), px(9), fill=DIM, outline="")
         self.status = tk.Label(status_row, text="Not running", bg=BG, fg=MUTED, font=FONT)
-        self.status.pack(side="left", padx=(8, 0))
+        self.status.pack(side="left", padx=(px(8), 0))
 
-        tk.Frame(pad, bg=LINE, height=1).pack(fill="x", pady=(24, 20))
+        rule(pad).pack(fill="x", pady=(px(18), px(18)))
 
-        # Connect: QR code and address, no box around them
+        # Connect: QR code and address
         heading(pad, "CONNECT YOUR PHONE").pack(fill="x")
         row = tk.Frame(pad, bg=BG)
-        row.pack(fill="x", pady=(12, 0))
-        self.qr = tk.Canvas(row, width=124, height=124, bg="#ffffff", highlightthickness=0)
+        row.pack(fill="x", pady=(px(14), 0))
+        self.qr_size = px(120)
+        self.qr = tk.Canvas(row, width=self.qr_size + px(16), height=self.qr_size + px(16), bg=BG,
+                            highlightthickness=0)
         self.qr.pack(side="left")
+        self.draw_card()
         info = tk.Frame(row, bg=BG)
-        info.pack(side="left", padx=(18, 0), fill="x", expand=True)
+        info.pack(side="left", padx=(px(20), 0), fill="x", expand=True)
         tk.Label(info, text="Scan the code with your phone's camera, or type the address into Chrome.",
-                 bg=BG, fg=MUTED, font=("Segoe UI", 9), wraplength=230, justify="left").pack(anchor="w")
+                 bg=BG, fg=MUTED, font=("Segoe UI", 9), wraplength=px(230), justify="left").pack(anchor="w")
         self.address = tk.Label(info, text="Start the mic to see the address", bg=BG, fg=TEXT,
-                                font=("Consolas", 10), wraplength=230, justify="left")
-        self.address.pack(anchor="w", pady=(12, 0))
+                                font=("Consolas", 10), wraplength=px(230), justify="left")
+        self.address.pack(anchor="w", pady=(px(14), 0))
 
         # Sound profile: one segmented control
-        heading(pad, "SOUND PROFILE").pack(fill="x", pady=(24, 0))
-        seg = tk.Frame(pad, bg=SURFACE, padx=4, pady=4)
-        seg.pack(fill="x", pady=(10, 0))
+        heading(pad, "SOUND PROFILE").pack(fill="x", pady=(px(20), 0))
+        seg = tk.Frame(pad, bg=SURFACE, padx=px(4), pady=px(4))
+        seg.pack(fill="x", pady=(px(12), 0))
         self.mode = tk.StringVar(value="dialogue")
         self.pills = {}
         for m in MODES:
             button = tk.Radiobutton(seg, text=m.capitalize(), value=m, variable=self.mode, indicatoron=0,
-                                    bg=SURFACE, fg=MUTED, selectcolor="#2e2e2e", activebackground="#202020",
+                                    bg=SURFACE, fg=TEXT if m == "dialogue" else MUTED, selectcolor="#2e2e2e", activebackground="#1f1f1f",
                                     activeforeground=TEXT, relief="flat", bd=0, highlightthickness=0,
-                                    font=FONT, pady=7, cursor="hand2")
+                                    font=FONT, pady=px(9), cursor="hand2")
             button.pack(side="left", expand=True, fill="x")
             self.pills[m] = button
-        self.mode_hint = tk.Label(pad, text=MODES["dialogue"], bg=BG, fg=MUTED, font=("Segoe UI", 9),
-                                  wraplength=390, justify="left")
-        self.mode_hint.pack(anchor="w", pady=(10, 0))
         self.mode.trace_add("write", self.on_mode)
-        self.on_mode()
 
-        tk.Frame(pad, bg=LINE, height=1).pack(fill="x", pady=(22, 18))
+        rule(pad).pack(fill="x", pady=(px(16), px(16)))
 
         # Footer: OBS device and record
         footer = tk.Frame(pad, bg=BG)
         footer.pack(fill="x")
-        tk.Label(footer, text="OBS device", bg=BG, fg=MUTED, font=("Segoe UI", 9)).pack(anchor="w")
-        self.device = tk.Entry(footer, bg=SURFACE, fg=TEXT, insertbackground=TEXT, relief="flat", bd=8,
+        left = tk.Frame(footer, bg=BG)
+        left.pack(side="left", fill="x", expand=True)
+        tk.Label(left, text="OBS device", bg=BG, fg=MUTED, font=("Segoe UI", 9)).pack(anchor="w")
+        self.device = tk.Entry(left, bg=SURFACE, fg=TEXT, insertbackground=TEXT, relief="flat", bd=px(9),
                                font=FONT)
         self.device.insert(0, "CABLE Input")
-        self.device.pack(fill="x", pady=(6, 0))
-        self.rec_btn = tk.Button(pad, text="●  Record", bg=BG, fg=MUTED, activebackground=SURFACE,
+        self.device.pack(fill="x", pady=(px(6), 0), ipady=px(2))
+        self.rec_btn = tk.Button(footer, text="●  Record", bg=SURFACE, fg=MUTED, activebackground="#222222",
                                  activeforeground=TEXT, relief="flat", bd=0, highlightthickness=0, font=FONT,
-                                 cursor="hand2", command=self.toggle_record)
-        self.rec_btn.pack(anchor="w", pady=(14, 0))
+                                 padx=px(16), pady=px(8), cursor="hand2", command=self.toggle_record)
+        self.rec_btn.pack(side="right", anchor="s", padx=(px(16), 0))
 
-        self.log = tk.Text(pad, height=4, bg=SURFACE, fg=MUTED, relief="flat", bd=10, font=("Consolas", 8),
+        self.log = tk.Text(pad, height=2, bg=SURFACE, fg=MUTED, relief="flat", bd=px(10), font=("Consolas", 8),
                            state="disabled")
-        self.log.pack(fill="x", pady=(18, 0))
+        self.log.pack(fill="x", pady=(px(14), 0))
         root.after(100, self.poll)
 
     def on_mode(self, *_):
         for m, button in self.pills.items():
             button.config(fg=TEXT if m == self.mode.get() else MUTED)
-        self.mode_hint.config(text=MODES[self.mode.get()])
+        self.write(MODES[self.mode.get()])  # what the chosen profile does, in the log
 
     def set_big(self, text, colour):
         self.big.itemconfig(self.big_text, text=text)
@@ -189,7 +200,7 @@ class App:
         self.set_big("START", RED)
         self.set_status("Not running", DIM)
         self.address.config(text="Start the mic to see the address")
-        self.qr.delete("all")
+        self.draw_card()
 
     def poll(self):
         while not self.lines.empty():
@@ -211,13 +222,20 @@ class App:
         matrix.add_data(url)
         matrix.make()
         cells = matrix.get_matrix()
-        size = 124 / len(cells)
-        self.qr.delete("all")
+        size = self.qr_size / len(cells)
+        self.draw_card()
+        m = px(8)  # white card margin around the code
         for y, row in enumerate(cells):
             for x, dark in enumerate(row):
                 if dark:
-                    self.qr.create_rectangle(x * size, y * size, (x + 1) * size, (y + 1) * size,
+                    self.qr.create_rectangle(m + x * size, m + y * size, m + (x + 1) * size, m + (y + 1) * size,
                                              fill="#000000", outline="")
+
+    def draw_card(self):  # white rounded square behind the code, so the corners are smooth
+        s, r = self.qr_size + px(16), px(18)
+        self.qr.delete("all")
+        pts = [r, 0, s - r, 0, s, 0, s, r, s, s - r, s, s, s - r, s, r, s, 0, s, 0, s - r, 0, r, 0, 0]
+        self.qr.create_polygon(pts, smooth=True, fill="#ffffff", outline="")
 
     def toggle_record(self):
         if self.rec:
@@ -264,15 +282,30 @@ class App:
         self.root.destroy()
 
 
+def make_dpi_aware():
+    # Per-monitor DPI awareness so Windows does not stretch the window (the blurry look).
+    try:
+        ctypes.windll.shcore.SetProcessDpiAwareness(2)
+    except (AttributeError, OSError):
+        try:
+            ctypes.windll.user32.SetProcessDPIAware()
+        except (AttributeError, OSError):
+            pass
+
+
 if __name__ == "__main__":
     try:  # own taskbar identity, so Windows shows our icon instead of Python's
         ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID("BBotnics.PhoneMic")
     except (AttributeError, OSError):
         pass
-    try:  # draw at the real pixel size on high-DPI screens instead of being scaled up
-        ctypes.windll.shcore.SetProcessDpiAwareness(1)
-    except (AttributeError, OSError):
-        pass
+    make_dpi_aware()
     root = tk.Tk()
+    SCALE = root.winfo_fpixels("1i") / 96  # 1.0 at 100% scaling, 1.25 at 125%, ...
+    root.tk.call("tk", "scaling", root.winfo_fpixels("1i") / 72)
     App(root)
+    root.update_idletasks()  # size the window to its content, capped at the screen height
+    # leave room for the title bar and taskbar, and place the window fully on screen
+    w, h = root.winfo_reqwidth(), min(root.winfo_reqheight(), root.winfo_screenheight() - px(110))
+    root.geometry(f"{w}x{h}+{max(0, (root.winfo_screenwidth() - w) // 2)}+{px(10)}")
+    root.minsize(w, min(h, px(600)))
     root.mainloop()

@@ -29,9 +29,9 @@
   .presets { display: flex; gap: 8px; flex-wrap: wrap; justify-content: center; margin: 14px 0 6px; }
   .pill { border: 0; border-radius: 999px; background: #232323; color: var(--text); font: inherit; font-size: .9rem; padding: 9px 16px; cursor: pointer; }
   .pill:disabled { color: #555; cursor: default; }
-  #eqrows label { display: flex; align-items: center; gap: 10px; margin: 10px 0; color: var(--muted); font-size: .9rem; }
-  #eqrows input { flex: 1; accent-color: var(--text); }
-  #eqrows span { width: 2.5em; text-align: right; color: var(--text); }
+  #eqrows label { display: grid; grid-template-columns: 84px 1fr 36px; align-items: center; gap: 10px; margin: 10px 0; color: var(--muted); font-size: .9rem; }
+  #eqrows input { width: 100%; margin: 0; accent-color: var(--text); }
+  #eqrows span { text-align: right; color: var(--text); }
   .actions { display: flex; gap: 10px; margin-top: 22px; }
   .action { flex: 1; border: 0; border-radius: 14px; background: var(--surface); color: var(--text); font: inherit; font-size: 1rem; padding: 16px 10px; cursor: pointer; }
   .action:disabled { color: #555; cursor: default; }
@@ -78,7 +78,7 @@ let mediaStream, rec, chunks = [], muted = false, gain = 1, bands = null;
 const EQ = [["Bass", 100], ["Warm", 400], ["Mid", 1500], ["Presence", 4000], ["Air", 10000]];  // band name, centre Hz
 const PRESETS = { Flat: [0, 0, 0, 0, 0], Voice: [-4, 1, 3, 2, 0], Warm: [3, 2, 0, -2, -3], Bright: [-2, 0, 1, 3, 4] };
 EQ.forEach(([name], i) => $('eqrows').insertAdjacentHTML('beforeend',
-  `<label>${name}
+  `<label><span>${name}</span>
    <input id="eq${i}" type="range" min="-12" max="12" value="0">
    <span id="eqv${i}">0</span></label>`));
 function setEq(i, db) {  // dB gain for one band, applied live
