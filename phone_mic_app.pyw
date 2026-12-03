@@ -1,4 +1,5 @@
 """Phone Mic app: start/stop the phone-mic server, scan the QR code, and record the mic to a WAV file."""
+import base64
 import ctypes
 import os
 import queue
@@ -47,6 +48,44 @@ def cable_output():
     return names[0]
 
 
+HOTSPOT_IP = "192.168.137.1"  # Windows' fixed address for a laptop hotspot
+# Turns the Windows mobile hotspot on or off through the WinRT tethering API, and reports its state.
+HOTSPOT_PS = r'''
+Add-Type -AssemblyName System.Runtime.WindowsRuntime
+$t = [System.WindowsRuntimeSystemExtensions].GetMethods() | Where-Object { $_.Name -eq 'AsTask' -and $_.GetParameters().Count -eq 1 -and $_.GetParameters()[0].ParameterType.Name -eq 'IAsyncOperation`1' } | Select-Object -First 1
+function Await($op, $type) { $n = $t.MakeGenericMethod($type).Invoke($null, @($op)); $n.Wait(-1) | Out-Null; $n.Result }
+[void][Windows.Networking.Connectivity.NetworkInformation, Windows.Networking.Connectivity, ContentType=WindowsRuntime]
+[void][Windows.Networking.NetworkOperators.NetworkOperatorTetheringManager, Windows.Networking.NetworkOperators, ContentType=WindowsRuntime]
+$profile = [Windows.Networking.Connectivity.NetworkInformation]::GetInternetConnectionProfile()
+$mgr = [Windows.Networking.NetworkOperators.NetworkOperatorTetheringManager]::CreateFromConnectionProfile($profile)
+$type = [Windows.Networking.NetworkOperators.NetworkOperatorTetheringOperationResult]
+if ('__ACTION__' -eq 'on') { $r = Await ($mgr.StartTetheringAsync()) $type; "result: " + $r.Status }
+if ('__ACTION__' -eq 'off') { $r = Await ($mgr.StopTetheringAsync()) $type; "result: " + $r.Status }
+$cfg = $mgr.GetCurrentAccessPointConfiguration()
+"state: " + $mgr.TetheringOperationalState
+"ssid: " + $cfg.Ssid
+"pass: " + $cfg.Passphrase
+'''
+
+
+def run_hotspot(action):  # 'on' or 'off' -> dict with state, ssid, pass; None if Windows refused
+    script = HOTSPOT_PS.replace("__ACTION__", action)
+    encoded = base64.b64encode(script.encode("utf-16-le")).decode()
+    try:
+        out = subprocess.run(["powershell", "-NoProfile", "-ExecutionPolicy", "Bypass", "-EncodedCommand", encoded],
+                             capture_output=True, text=True, timeout=60, creationflags=NO_WINDOW).stdout
+    except (OSError, subprocess.TimeoutExpired):
+        return None
+    info = dict(line.split(": ", 1) for line in out.splitlines() if ": " in line)
+    return info if "state" in info else None
+
+
+def wifi_connected():  # True when a Wi-Fi adapter is joined to a network
+    out = subprocess.run(["netsh", "wlan", "show", "interfaces"], capture_output=True, text=True,
+                         creationflags=NO_WINDOW).stdout
+    return re.search(r"^\s*State\s*:\s*connected", out, re.M) is not None
+
+
 def heading(parent, text):
     return tk.Label(parent, text=text, bg=BG, fg=MUTED, font=("Segoe UI Semibold", 9), anchor="w")
 
@@ -60,6 +99,7 @@ class App:
         self.root = root
         self.proc = None
         self.rec = None  # (stream, wav, path) while recording
+        self.hotspot_on = False
         self.lines = queue.Queue()
         root.title("Phone Mic")
         root.configure(bg=BG)
@@ -112,6 +152,13 @@ class App:
         self.address = tk.Label(info, text="Start the mic to see the address", bg=BG, fg=TEXT,
                                 font=("Consolas", 10), wraplength=px(230), justify="left")
         self.address.pack(anchor="w", pady=(px(14), 0))
+        self.hs_btn = tk.Button(info, text="Turn on hotspot", bg=SURFACE, fg=TEXT, activebackground="#222222",
+                                activeforeground=TEXT, relief="flat", bd=0, highlightthickness=0, font=FONT,
+                                padx=px(12), pady=px(6), cursor="hand2", command=self.toggle_hotspot)
+        self.hs_btn.pack(anchor="w", pady=(px(14), 0))
+        self.hs_info = tk.Label(info, text="", bg=BG, fg=MUTED, font=("Consolas", 9), wraplength=px(230),
+                                justify="left")
+        self.hs_info.pack(anchor="w", pady=(px(6), 0))
 
         # Sound profile: one segmented control
         heading(pad, "SOUND PROFILE").pack(fill="x", pady=(px(20), 0))
@@ -171,11 +218,15 @@ class App:
             self.start()
 
     def start(self):
+        if not self.hotspot_on and not wifi_connected():  # no Wi-Fi here: the phone joins the PC's hotspot
+            self.set_hotspot(True)
         if FROZEN:  # built exe: the server ships as PhoneMicServer.exe next to this app
             server = [os.path.join(BASE, "PhoneMicServer.exe")]
         else:
             server = [sys.executable, os.path.join(HERE, "server.py")]
         cmd = server + ["--device", self.device.get().strip(), "--mode", self.mode.get()]
+        if self.hotspot_on:
+            cmd += ["--ip", HOTSPOT_IP]
         env = dict(os.environ, PYTHONUNBUFFERED="1")
         self.proc = subprocess.Popen(cmd, cwd=HERE, env=env, stdout=subprocess.PIPE,
                                      stderr=subprocess.STDOUT, text=True, creationflags=NO_WINDOW)
@@ -249,6 +300,25 @@ class App:
         self.qr.delete("all")
         pts = [r, 0, s - r, 0, s, 0, s, r, s, s - r, s, s, s - r, s, r, s, 0, s, 0, s - r, 0, r, 0, 0]
         self.qr.create_polygon(pts, smooth=True, fill="#ffffff", outline="")
+
+    def toggle_hotspot(self):
+        self.set_hotspot(not self.hotspot_on)
+
+    def set_hotspot(self, on):
+        state = run_hotspot("on" if on else "off")
+        if state is None:
+            self.write("Could not change the hotspot. Check that this PC has Wi-Fi and hotspot support.")
+            return
+        self.hotspot_on = state["state"] == "On"
+        if self.hotspot_on:
+            self.hs_btn.config(text="Turn off hotspot")
+            self.hs_info.config(text=f"Network: {state.get('ssid', '')}\nPassword: {state.get('pass', '')}\n"
+                                     f"Phone address: http://{HOTSPOT_IP}:8080")
+            self.write("Hotspot on. Join it on the phone, then open the address.")
+        else:
+            self.hs_btn.config(text="Turn on hotspot")
+            self.hs_info.config(text="")
+            self.write("Hotspot off.")
 
     def toggle_record(self):
         if self.rec:

@@ -95,6 +95,7 @@ def main():
     p.add_argument("--list", action="store_true", help="list output devices and exit")
     p.add_argument("--device", default="CABLE Input", help="output device name (substring)")
     p.add_argument("--port", type=int, default=8080)
+    p.add_argument("--ip", default=None, help="address to show the phone (the app passes the hotspot address)")
     p.add_argument("--usb", action="store_true",
                    help="phone connected by USB cable (USB debugging on): tunnel with adb")
     p.add_argument("--mode", choices=["dialogue", "conference", "concert"], default="concert",
@@ -120,7 +121,7 @@ def main():
         subprocess.run([adb, "reverse", f"tcp:{a.port}", f"tcp:{a.port}"], check=True)
         print(f"USB mode: on the phone open http://localhost:{a.port}  -> playing into '{a.device}'", flush=True)
     else:
-        print(f"Open on phone: http://{lan_ip()}:{a.port}  -> playing into '{a.device}'", flush=True)  # app reads this line
+        print(f"Open on phone: http://{a.ip or lan_ip()}:{a.port}  -> playing into '{a.device}'", flush=True)  # app reads this line
     web.run_app(app, host="0.0.0.0", port=a.port, print=None)
 
 
